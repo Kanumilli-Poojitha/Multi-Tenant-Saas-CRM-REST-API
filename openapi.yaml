@@ -1,0 +1,511 @@
+openapi: 3.0.3
+info:
+  title: Multi-Tenant SaaS CRM API
+  description: >
+    A secure, multi-tenant Customer Relationship Management REST API.
+    Implements Shared Database, Shared Schema multi-tenancy with strict
+    application-level data isolation and four-role RBAC (owner, admin,
+    member, viewer).
+  version: 1.0.0
+servers:
+  - url: http://localhost:8080
+    description: Local development
+
+tags:
+  - name: Auth
+  - name: Organizations
+  - name: Contacts
+  - name: Deals
+  - name: Tasks
+  - name: Dashboard
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+
+    Organization:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+
+    User:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        email: { type: string, format: email }
+        role: { type: string, enum: [owner, admin, member, viewer] }
+        organizationId: { type: string, format: uuid }
+
+    Contact:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        organization_id: { type: string, format: uuid }
+        name: { type: string }
+        email: { type: string, nullable: true }
+        phone: { type: string, nullable: true }
+        created_by: { type: string, format: uuid, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    Deal:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        organization_id: { type: string, format: uuid }
+        title: { type: string }
+        value: { type: string, description: "Decimal string, e.g. '1000.00'" }
+        stage: { type: string, enum: [lead, qualified, won, lost] }
+        contact_id: { type: string, format: uuid }
+        created_by: { type: string, format: uuid, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    Task:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        organization_id: { type: string, format: uuid }
+        title: { type: string }
+        status: { type: string, enum: [pending, completed] }
+        due_date: { type: string, format: date-time, nullable: true }
+        contact_id: { type: string, format: uuid, nullable: true }
+        deal_id: { type: string, format: uuid, nullable: true }
+        assigned_to: { type: string, format: uuid, nullable: true }
+        created_by: { type: string, format: uuid, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    Pagination:
+      type: object
+      properties:
+        page: { type: integer }
+        pageSize: { type: integer }
+        total: { type: integer }
+        totalPages: { type: integer }
+
+    DashboardStats:
+      type: object
+      properties:
+        total_contacts: { type: integer }
+        total_deals_value: { type: number }
+        deals_by_stage:
+          type: object
+          properties:
+            lead: { type: integer }
+            qualified: { type: integer }
+            won: { type: integer }
+            lost: { type: integer }
+        pending_tasks: { type: integer }
+
+  responses:
+    Unauthorized:
+      description: Missing, invalid, or expired JWT
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: Authenticated but insufficient role/ownership permissions
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: Resource not found (including cross-tenant access attempts)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    BadRequest:
+      description: Validation error
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+
+security:
+  - bearerAuth: []
+
+paths:
+  /health:
+    get:
+      tags: [Auth]
+      summary: Health check
+      security: []
+      responses:
+        '200':
+          description: OK
+
+  /api/auth/register:
+    post:
+      tags: [Auth]
+      summary: Register a new organization and owner user
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password, organization_name, user_name]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8 }
+                organization_name: { type: string }
+                user_name: { type: string }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: { type: string }
+                  user: { $ref: '#/components/schemas/User' }
+                  organization: { $ref: '#/components/schemas/Organization' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { description: Email already registered }
+
+  /api/auth/login:
+    post:
+      tags: [Auth]
+      summary: Authenticate and receive a JWT
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/auth/me:
+    get:
+      tags: [Auth]
+      summary: Get the authenticated user's profile and organization
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string }
+                  name: { type: string }
+                  email: { type: string }
+                  role: { type: string }
+                  organization: { $ref: '#/components/schemas/Organization' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/organizations/invites:
+    post:
+      tags: [Organizations]
+      summary: Invite a new user into the organization (owner/admin only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, role]
+              properties:
+                email: { type: string, format: email }
+                role: { type: string, enum: [owner, admin, member, viewer] }
+                name: { type: string }
+      responses:
+        '201': { description: Created }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { description: Email already exists }
+
+  /api/organizations/members:
+    get:
+      tags: [Organizations]
+      summary: List members of the authenticated user's organization
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/User' }
+
+  /api/contacts:
+    get:
+      tags: [Contacts]
+      summary: List contacts (paginated/filtered/sorted)
+      parameters:
+        - { name: page, in: query, schema: { type: integer } }
+        - { name: page_size, in: query, schema: { type: integer } }
+        - { name: sort_by, in: query, schema: { type: string, enum: [created_at, updated_at, name, email] } }
+        - { name: sort_order, in: query, schema: { type: string, enum: [asc, desc] } }
+        - { name: created_by, in: query, schema: { type: string, format: uuid } }
+        - { name: email, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: OK (plain array if unpaginated, or `{ data, pagination }` if paginated)
+    post:
+      tags: [Contacts]
+      summary: Create a contact (owner/admin/member; viewer forbidden)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                email: { type: string }
+                phone: { type: string }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Contact' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/contacts/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Contacts]
+      summary: Get a single contact (tenant-scoped)
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Contact' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Contacts]
+      summary: Update a contact
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                email: { type: string }
+                phone: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Contact' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Contacts]
+      summary: Delete a contact
+      responses:
+        '204': { description: No Content }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/deals:
+    get:
+      tags: [Deals]
+      summary: List deals (paginated/filtered/sorted)
+      parameters:
+        - { name: page, in: query, schema: { type: integer } }
+        - { name: page_size, in: query, schema: { type: integer } }
+        - { name: sort_by, in: query, schema: { type: string, enum: [created_at, updated_at, title, value, stage] } }
+        - { name: sort_order, in: query, schema: { type: string, enum: [asc, desc] } }
+        - { name: stage, in: query, schema: { type: string, enum: [lead, qualified, won, lost] } }
+        - { name: contact_id, in: query, schema: { type: string, format: uuid } }
+        - { name: created_by, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK }
+    post:
+      tags: [Deals]
+      summary: Create a deal (contact_id must belong to the caller's tenant)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, contact_id]
+              properties:
+                title: { type: string }
+                value: { type: number, minimum: 0 }
+                stage: { type: string, enum: [lead, qualified, won, lost] }
+                contact_id: { type: string, format: uuid }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Deal' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/deals/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Deals]
+      summary: Get a single deal (tenant-scoped)
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Deal' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Deals]
+      summary: Update a deal
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: { type: string }
+                value: { type: number }
+                stage: { type: string, enum: [lead, qualified, won, lost] }
+                contact_id: { type: string, format: uuid }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Deal' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Deals]
+      summary: Delete a deal
+      responses:
+        '204': { description: No Content }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/tasks:
+    get:
+      tags: [Tasks]
+      summary: List tasks (paginated/filtered/sorted)
+      parameters:
+        - { name: page, in: query, schema: { type: integer } }
+        - { name: page_size, in: query, schema: { type: integer } }
+        - { name: sort_by, in: query, schema: { type: string, enum: [created_at, updated_at, title, status, due_date] } }
+        - { name: sort_order, in: query, schema: { type: string, enum: [asc, desc] } }
+        - { name: status, in: query, schema: { type: string, enum: [pending, completed] } }
+        - { name: contact_id, in: query, schema: { type: string, format: uuid } }
+        - { name: deal_id, in: query, schema: { type: string, format: uuid } }
+        - { name: assigned_to, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK }
+    post:
+      tags: [Tasks]
+      summary: Create a task (contact_id/deal_id, if provided, must belong to the caller's tenant)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title: { type: string }
+                status: { type: string, enum: [pending, completed] }
+                due_date: { type: string, format: date-time }
+                contact_id: { type: string, format: uuid }
+                deal_id: { type: string, format: uuid }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Task' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/tasks/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Tasks]
+      summary: Get a single task (tenant-scoped)
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Task' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Tasks]
+      summary: Update a task
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: { type: string }
+                status: { type: string, enum: [pending, completed] }
+                due_date: { type: string, format: date-time }
+                contact_id: { type: string, format: uuid, nullable: true }
+                deal_id: { type: string, format: uuid, nullable: true }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Task' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Tasks]
+      summary: Delete a task
+      responses:
+        '204': { description: No Content }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/dashboard:
+    get:
+      tags: [Dashboard]
+      summary: Tenant-scoped aggregate statistics
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DashboardStats' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
